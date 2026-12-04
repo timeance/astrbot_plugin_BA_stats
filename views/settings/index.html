@@ -8,13 +8,18 @@
     /* The official AstrBot bridge sets data-theme initially and on change. */
     :root {
       color-scheme: light;
-      --bg: #fff; --surface: #f4f6f9; --text: #202631; --muted: #566171;
-      --border: #d9dfe8; --accent: #245bb2; --selected: #e8effb; --error: #b12626;
+      --bg: var(--astrbot-color-background, #fff); --surface: var(--astrbot-color-surface, #f4f6f9);
+      --text: var(--astrbot-color-text, #202631); --muted: var(--astrbot-color-text-secondary, #566171);
+      --border: var(--astrbot-color-border, #d9dfe8); --accent: var(--astrbot-color-primary, #245bb2);
+      --on-accent: var(--astrbot-color-on-primary, #fff); --error: var(--astrbot-color-error, #b12626);
+      --selected: color-mix(in srgb, var(--accent) 12%, var(--bg));
     }
     :root[data-theme="dark"] {
       color-scheme: dark;
-      --bg: #191d24; --surface: #232a35; --text: #edf1f7; --muted: #b2bdcc;
-      --border: #465163; --accent: #a1c2ff; --selected: #293a54; --error: #ffa5a5;
+      --bg: var(--astrbot-color-background, #191d24); --surface: var(--astrbot-color-surface, #232a35);
+      --text: var(--astrbot-color-text, #edf1f7); --muted: var(--astrbot-color-text-secondary, #b2bdcc);
+      --border: var(--astrbot-color-border, #465163); --accent: var(--astrbot-color-primary, #a1c2ff);
+      --on-accent: var(--astrbot-color-on-primary, #191d24); --error: var(--astrbot-color-error, #ffa5a5);
     }
     * { box-sizing: border-box; }
     body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.65 system-ui, "Microsoft YaHei", sans-serif; }
@@ -25,15 +30,16 @@
     .layout { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 32px; margin-top: 24px; }
     nav { display: flex; flex-direction: column; gap: 6px; align-self: start; position: sticky; top: 20px; }
     button, input, select { font: inherit; }
-    button { border: 1px solid var(--border); border-radius: 6px; padding: 8px 14px; background: var(--surface); color: var(--text); cursor: pointer; }
+    button { max-width: 100%; overflow-wrap: anywhere; border: 1px solid var(--border); border-radius: 6px; padding: 8px 14px; background: var(--surface); color: var(--text); cursor: pointer; }
     nav button { text-align: left; border-color: transparent; background: transparent; }
     nav button[aria-current="page"] { color: var(--accent); background: var(--selected); font-weight: 600; }
-    button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 600; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
     button:hover:enabled { border-color: var(--accent); }
     button:disabled { opacity: .55; cursor: default; }
     button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
     .group + .group { margin-top: 28px; padding-top: 24px; border-top: 1px solid var(--border); }
-    .field { margin: 0 0 20px; }
+    form, section, .group, .save-row > * { min-width: 0; }
+    .field { margin: 0 0 20px; overflow-wrap: anywhere; }
     .field > label { display: block; font-weight: 600; margin-bottom: 6px; }
     .field input:not([type="checkbox"]), .field select { width: 100%; max-width: 540px; min-width: 0; padding: 9px 11px; border: 1px solid var(--border); border-radius: 5px; background: var(--bg); color: var(--text); }
     .field input[type="number"] { max-width: 210px; }
@@ -54,8 +60,9 @@
       main { padding: 18px; } .layout { grid-template-columns: minmax(0, 1fr); gap: 20px; }
       nav { position: static; flex-direction: row; flex-wrap: wrap; gap: 4px; }
       nav button { padding: 8px 10px; }
+      .save-row { align-items: stretch; flex-direction: column; gap: 10px; }
     }
-    @media (max-width: 420px) { dl { grid-template-columns: 1fr; } .save-row { align-items: stretch; flex-direction: column; gap: 10px; } }
+    @media (max-width: 420px) { main { padding: 12px; } dl { grid-template-columns: 1fr; } .actions button { flex: 1 1 auto; } }
   </style>
 </head>
 <body>

@@ -473,18 +473,27 @@ class BatraceClient:
                     c.base_url.rstrip("/") + path, params=params, headers=headers,
                     timeout=c.request_timeout, follow_redirects=False,
                 )
+            except asyncio.CancelledError:
+                if self.diagnostics:
+                    self.diagnostics("http_error", route=path, attempt=attempt + 1, outcome="cancelled",
+                                     duration_ms=round((time.monotonic() - started) * 1000))
+                raise
             except httpx.TimeoutException:
                 if self.diagnostics:
-                    self.diagnostics("http_error", route=path, error="timeout", duration_ms=round((time.monotonic() - started) * 1000))
+                    self.diagnostics("http_error", route=path, attempt=attempt + 1, outcome="error", error="timeout",
+                                     duration_ms=round((time.monotonic() - started) * 1000))
                 error: ClientError = RequestTimeoutError("连接或读取数据源超时，请稍后重试。")
             except httpx.RequestError:
                 if self.diagnostics:
-                    self.diagnostics("http_error", route=path, error="connection", duration_ms=round((time.monotonic() - started) * 1000))
+                    self.diagnostics("http_error", route=path, attempt=attempt + 1, outcome="error", error="connection",
+                                     duration_ms=round((time.monotonic() - started) * 1000))
                 error = UpstreamError("暂时无法连接到数据源，请稍后重试。")
             else:
                 status = response.status_code
                 if self.diagnostics:
-                    self.diagnostics("http_response", route=path, status=status, duration_ms=round((time.monotonic() - started) * 1000))
+                    self.diagnostics("http_response", route=path, status=status, attempt=attempt + 1,
+                                     outcome="success" if 200 <= status < 300 else "error",
+                                     duration_ms=round((time.monotonic() - started) * 1000))
                 if status in {401, 403}:
                     raise AuthenticationError("BATrace 拒绝了本次访问，请稍后重试或联系平台核实。")
                 content_type = response.headers.get("content-type", "").split(";")[0].lower()

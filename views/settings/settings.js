@@ -1,6 +1,7 @@
 const bridge = window.AstrBotPluginView;
 const byId = id => document.getElementById(id);
 const form = byId("settings-form");
+const groups = [...document.querySelectorAll("[data-group]")].map(container => container.dataset.group);
 let snapshot = null;
 let stats = null;
 let busy = false;
@@ -11,23 +12,25 @@ function message(id, text, error = false) {
   byId(id).dataset.error = String(error);
 }
 
-function changes() {
+function changes({validate = true, includeRepairs = true} = {}) {
   const result = {};
   for (const field of snapshot?.fields || []) {
     const input = inputs.get(field.path);
     let value = field.type === "bool" ? input.checked : input.value;
     if (["int", "float"].includes(field.type)) {
-      if (value.trim() === "" || !Number.isFinite(Number(value))) throw new Error(`请填写「${field.label}」的有效数值。`);
-      value = Number(value);
+      if (value.trim() === "" || !Number.isFinite(Number(value))) {
+        if (validate) throw new Error(`请填写「${field.label}」的有效数值。`);
+      } else value = Number(value);
     }
-    if (value !== field.value || snapshot.invalid_fields.includes(field.path)
-        || field.path === "diagnostics.enabled" && !snapshot.diagnostics_applied) result[field.path] = value;
+    const needsRepair = snapshot.invalid_fields.includes(field.path)
+      || field.path === "diagnostics.enabled" && !snapshot.diagnostics_applied;
+    if (value !== field.value || includeRepairs && needsRepair) result[field.path] = value;
   }
   return result;
 }
 
 function hasDraft() {
-  try { return Object.keys(changes()).length > 0; } catch { return true; }
+  return Object.keys(changes({validate: false})).length > 0;
 }
 
 function buttons() {
@@ -38,11 +41,15 @@ function buttons() {
   for (const input of inputs.values()) input.disabled = busy;
 }
 
-function diagnostics(value) {
+function validateDiagnostics(value) {
   if (!value || typeof value.enabled !== "boolean"
       || ![value.bytes, value.limit_bytes, value.files].every(v => Number.isSafeInteger(v) && v >= 0)) {
     throw new Error("诊断状态格式异常，请重试。");
   }
+}
+
+function diagnostics(value) {
+  validateDiagnostics(value);
   stats = value;
   const size = bytes => bytes < 1024 ? `${bytes} B` : bytes < 1048576
     ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1048576).toFixed(2)} MB`;
@@ -54,8 +61,34 @@ function diagnostics(value) {
     : value.enabled ? "正在记录诊断信息。下载不会清除日志。" : "已停止记录，仍可下载之前保留的日志。";
 }
 
-function render(value, draft = {}) {
-  if (!value || typeof value.revision !== "string" || !Array.isArray(value.fields)) throw new Error("设置响应格式异常，请重试。");
+function validField(field) {
+  if (!field || !groups.includes(field.group) || typeof field.path !== "string"
+      || !field.path.startsWith(`${field.group}.`) || typeof field.label !== "string" || typeof field.hint !== "string"
+      || !Array.isArray(field.options) || !field.options.every(option => typeof option === "string")
+      || !Array.isArray(field.labels) || !field.labels.every(label => typeof label === "string")) return false;
+  if (field.type === "bool") return typeof field.value === "boolean" && !field.options.length;
+  if (field.type === "string") return typeof field.value === "string"
+    && (!field.options.length || field.options.includes(field.value));
+  return ["int", "float"].includes(field.type) && Number.isFinite(field.value) && !field.options.length
+    && (field.bounds == null || Array.isArray(field.bounds) && field.bounds.length === 2 && field.bounds.every(Number.isFinite));
+}
+
+function render(value, draft = {}, saved = false) {
+  // Check values used to render inputs and status before replacing the draft.
+  if (!value || typeof value.revision !== "string" || !/^[a-f0-9]{64}$/.test(value.revision)
+      || !Array.isArray(value.fields) || !value.fields.length
+      || !value.groups || groups.some(group => typeof value.groups[group]?.label !== "string"
+        || value.groups[group].hint != null && typeof value.groups[group].hint !== "string")
+      || !Array.isArray(value.pending_restart) || !Array.isArray(value.invalid_fields)
+      || typeof value.reload_required !== "boolean" || typeof value.diagnostics_applied !== "boolean"
+      || saved && typeof value.message !== "string"
+      || !value.fields.every(validField)
+      || new Set(value.fields.map(field => field.path)).size !== value.fields.length
+      || snapshot && (value.fields.length !== snapshot.fields.length
+        || snapshot.fields.some(field => !value.fields.some(next => next.path === field.path)))) {
+    throw new Error("设置响应格式异常，草稿已保留，请重试。");
+  }
+  validateDiagnostics(value.diagnostics);
   snapshot = value;
   inputs.clear();
   for (const container of document.querySelectorAll("[data-group]")) {
@@ -121,9 +154,10 @@ function render(value, draft = {}) {
 }
 
 async function load(preserveDraft = true) {
+  if (busy) return;
   let draft = {};
   try {
-    if (preserveDraft) draft = changes();
+    if (preserveDraft) draft = changes({validate: false, includeRepairs: false});
     busy = true;
     buttons();
     const value = await bridge.apiGet("settings/config");
@@ -148,7 +182,7 @@ form.addEventListener("submit", async event => {
     buttons();
     message("save-status", "正在保存…");
     const value = await bridge.apiPost("settings/config", {revision: snapshot.revision, changes: draft});
-    render(value);
+    render(value, {}, true);
     message("save-status", value.message);
   } catch (error) {
     // In particular, a 409 never replaces inputs or silently retries a save.
@@ -157,6 +191,7 @@ form.addEventListener("submit", async event => {
 });
 byId("reload").addEventListener("click", () => load());
 byId("refresh-diagnostics").addEventListener("click", async () => {
+  if (busy) return;
   busy = true; buttons();
   try {
     diagnostics(await bridge.apiGet("diagnostics/status"));
@@ -165,6 +200,7 @@ byId("refresh-diagnostics").addEventListener("click", async () => {
   finally { busy = false; buttons(); }
 });
 byId("download").addEventListener("click", async () => {
+  if (busy) return;
   busy = true; buttons();
   try {
     diagnostics(await bridge.apiGet("diagnostics/status"));

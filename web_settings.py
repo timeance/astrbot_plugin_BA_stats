@@ -1,6 +1,6 @@
 """Small, schema-based editor for the host's existing AstrBotConfig.
 
-v4.29.4: save_config() writes an atomic snapshot; PluginManager.reload()
+v4.30.3: save_config() writes an atomic snapshot; PluginManager.reload()
 terminates the old instance first, so ordinary settings await a manual reload.
 """
 from __future__ import annotations
@@ -162,7 +162,7 @@ class WebSettings:
                 raise SettingsError("配置校验未通过：请检查场数范围、时区及请求限制。") from None
             before = deepcopy(dict(self.config))
             try:
-                # v4.29.4 save_config(replace_config) merges then atomically
+                # v4.30.3 save_config(replace_config) merges then atomically
                 # replaces its file. No await between revision check and save.
                 self.config.clear()
                 self.config.save_config(updated)

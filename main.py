@@ -1,4 +1,4 @@
-"""AstrBot v4.29.4 接口适配；命令只经宿主的唤醒及指令过滤器进入。"""
+"""AstrBot v4.30.3 接口核对；命令只经宿主的唤醒及指令过滤器进入。"""
 from __future__ import annotations
 
 import asyncio
@@ -28,7 +28,11 @@ from .storage import Storage
 from .web_settings import SettingsError, WebSettings
 
 
-PLUGIN_VERSION = "0.1.9"
+PLUGIN_VERSION = "0.1.10"
+
+
+def _elapsed_ms(started):
+    return round((time.monotonic() - started) * 1000)
 
 
 def extract_arguments(event, prefixes):
@@ -94,7 +98,7 @@ class BAStatsPlugin(Star):
         self._tasks = set()
         self._closed = False
         self.web_settings = WebSettings(config, self.settings, self.diagnostics)
-        # v4.29.4 exposes these through authenticated /api/v1/plugins/extensions/.
+        # v4.30.3 exposes these through authenticated /api/v1/plugins/extensions/.
         self._web_routes = {
             "/astrbot_plugin_ba_stats/diagnostics/status": (self._diagnostics_status, ["GET"]),
             "/astrbot_plugin_ba_stats/diagnostics/download": (self._download_diagnostics, ["GET"]),
@@ -110,21 +114,35 @@ class BAStatsPlugin(Star):
         if self._closed:
             return error_response("插件已关闭，请重载插件后重试。", status_code=503,
                                   headers={"Cache-Control": "no-store"})
+        started = time.monotonic()
+        stage = "save" if request.method == "POST" else "load"
         try:
-            payload = await request.json() if request.method == "POST" else None
+            payload = await request.json() if stage == "save" else None
         except (ValueError, TypeError):
+            self.diagnostics.record("settings", stage=stage, outcome="rejected", status_code=400,
+                                    duration_ms=_elapsed_ms(started))
             return error_response("请求不是有效的 JSON 对象。", status_code=400,
                                   headers={"Cache-Control": "no-store"})
+        except asyncio.CancelledError:
+            self.diagnostics.record("settings", stage=stage, outcome="cancelled", duration_ms=_elapsed_ms(started))
+            raise
         if self._closed:
+            self.diagnostics.record("settings", stage=stage, outcome="error", status_code=503,
+                                    duration_ms=_elapsed_ms(started))
             return error_response("插件已关闭，请刷新后重试。", status_code=503,
                                   headers={"Cache-Control": "no-store"})
         try:
-            data = self.web_settings.save(payload) if request.method == "POST" else self.web_settings.snapshot()
+            data = self.web_settings.save(payload) if stage == "save" else self.web_settings.snapshot()
         except SettingsError as exc:
+            self.diagnostics.record("settings", stage=stage, outcome="rejected" if exc.status_code < 500 else "error",
+                                    status_code=exc.status_code, duration_ms=_elapsed_ms(started))
             return error_response(str(exc), status_code=exc.status_code,
                                   headers={"Cache-Control": "no-store"})
-        if request.method == "POST":
+        if stage == "save":
             self.settings = replace(self.settings, diagnostics_enabled=self.diagnostics.enabled)
+        self.diagnostics.record("settings", stage=stage, outcome="success", status_code=200,
+                                count=len(payload["changes"]) if stage == "save" else len(data["fields"]),
+                                reload_required=data["reload_required"], duration_ms=_elapsed_ms(started))
         return json_response(data, headers={"Cache-Control": "no-store"})
 
     async def _diagnostics_status(self):
@@ -143,11 +161,21 @@ class BAStatsPlugin(Star):
         if self._closed:
             return error_response("插件已关闭，请重载插件后重试。", status_code=503,
                                   headers={"Cache-Control": "no-store"})
+        started = time.monotonic()
+        self.diagnostics.record("export", stage="export", phase="start")
         try:
             data = await asyncio.to_thread(self.diagnostics.export_zip)
         except OSError:
+            self.diagnostics.record("export", stage="export", phase="error", outcome="error",
+                                    status_code=500, duration_ms=_elapsed_ms(started))
             return error_response("读取诊断日志失败，请检查日志目录后重试。", status_code=500,
                                   headers={"Cache-Control": "no-store"})
+        except asyncio.CancelledError:
+            self.diagnostics.record("export", stage="export", phase="cancel", outcome="cancelled",
+                                    duration_ms=_elapsed_ms(started))
+            raise
+        self.diagnostics.record("export", stage="export", phase="finish", outcome="success", bytes=len(data),
+                                status_code=200, duration_ms=_elapsed_ms(started))
         return stream_response(
             iter([data]), content_type="application/zip",
             headers={"Content-Disposition": 'attachment; filename="ba-stats-diagnostics.zip"',
@@ -158,7 +186,7 @@ class BAStatsPlugin(Star):
         await self.storage.open()
         self._images.mkdir(parents=True, exist_ok=True)
         self._prune_images()
-        self.diagnostics.record("plugin_start", status=PLUGIN_VERSION)
+        self.diagnostics.record("plugin_start", version=PLUGIN_VERSION)
 
     async def _run(self, awaitable, *, timed=True):
         if self._closed:
@@ -183,15 +211,21 @@ class BAStatsPlugin(Star):
 
     async def _image(self, view, umo):
         mode = self.settings.image_send_mode
-        progress = {"stage": "generate"}
+        progress = {"stage": "generate", "started": time.monotonic()}
         try:
             # Keep the timeout inside the stage-aware operation so a download
             # timeout is not mislabeled as a renderer failure.
             async with asyncio.timeout(self.settings.wait_timeout):
                 return await self._prepare_image(view, umo, mode, progress)
-        except ImageTransportError:
+        except asyncio.CancelledError:
+            self.diagnostics.record("image_render_error", mode=mode, stage=progress["stage"], outcome="cancelled",
+                                    duration_ms=_elapsed_ms(progress["started"]))
+            raise
+        except ImageTransportError as exc:
+            self._log_image_failure(exc, mode, exc.stage, duration_ms=_elapsed_ms(progress["started"]))
             raise
         except Exception as exc:
+            self._log_image_failure(exc, mode, progress["stage"], duration_ms=_elapsed_ms(progress["started"]))
             reason = {"generate": "generation_failed", "download": "download_failed",
                       "validate": "validation_failed", "cache": "cache_failed"}[progress["stage"]]
             raise ImageTransportError(progress["stage"], "timeout" if isinstance(exc, TimeoutError) else reason) from exc
@@ -199,8 +233,8 @@ class BAStatsPlugin(Star):
     async def _prepare_image(self, view, umo, mode, progress):
         html = self.renderer.template(view)
         digest = hashlib.sha256((umo + html).encode()).hexdigest()
+        progress.update(stage="cache", started=time.monotonic())
         async with self._image_lock:
-            progress["stage"] = "cache"
             for cached in self._image_files():
                 if cached.stem != digest:
                     continue
@@ -211,7 +245,8 @@ class BAStatsPlugin(Star):
                     image_type, width, height = await asyncio.to_thread(validate_image, data)
                 except (ImageTransportError, OSError) as exc:
                     exc.image_bytes = cached.stat().st_size if cached.exists() else None
-                    self._log_image_failure(exc, mode, "cache")
+                    self._log_image_failure(exc, mode, "cache", duration_ms=_elapsed_ms(progress["started"]),
+                                            cache_invalid=True)
                     cached.unlink(missing_ok=True)
                     continue
                 # Old releases could label PNG bytes as .jpg. Normalize the
@@ -223,11 +258,14 @@ class BAStatsPlugin(Star):
                 # URL mode always regenerates: signed URLs are not persisted.
                 if mode != "url" and time.time() - cached.stat().st_mtime <= 86400:
                     image = ImageArtifact(cached, image_type, width, height, len(data))
-                    self.diagnostics.record("image_cache", mode=mode, stage="cache", **image.metadata)
+                    self.diagnostics.record("image_cache", mode=mode, stage="cache", outcome="hit", **image.metadata,
+                                            duration_ms=_elapsed_ms(progress["started"]))
                     return image
+            self.diagnostics.record("image_cache", mode=mode, stage="cache", outcome="miss",
+                                    duration_ms=_elapsed_ms(progress["started"]))
             # Final HTML is DATA, never a second Jinja template. This preserves
             # literal {{...}} in nicknames after the first HTML escaping pass.
-            progress["stage"] = "generate"
+            progress.update(stage="generate", started=time.monotonic())
             source = await self.html_render(
                 "{{ body | safe }}", {"body": html}, return_url=True,
                 options={
@@ -238,31 +276,39 @@ class BAStatsPlugin(Star):
                 umo=umo,
             )
             url = source if is_image_url(source) else None
+            if not url:
+                if mode == "url":
+                    raise ImageTransportError("generate", "url_unavailable")
+                if not isinstance(source, (str, Path)) or not Path(source).is_file():
+                    raise ImageTransportError("generate", "local_path_unavailable")
+            self.diagnostics.record("image_render_complete", kind=view.get("kind"), mode=mode, stage="generate",
+                                    outcome="success", duration_ms=_elapsed_ms(progress["started"]))
             content_type = ""
             if url:
-                progress["stage"] = "download"
+                progress.update(stage="download", started=time.monotonic())
                 try:
                     data, content_type = await download_image(url, self.settings.wait_timeout)
                 except ImageTransportError:
                     raise
                 except Exception as exc:
                     raise ImageTransportError("download", "download_failed") from exc
-            else:
-                if mode == "url":
-                    raise ImageTransportError("generate", "url_unavailable")
-                if not isinstance(source, (str, Path)) or not Path(source).is_file():
-                    raise ImageTransportError("generate", "local_path_unavailable")
+                self.diagnostics.record("image_download_complete", mode=mode, stage="download", outcome="success",
+                                        image_bytes=len(data), duration_ms=_elapsed_ms(progress["started"]))
+            progress.update(stage="validate", started=time.monotonic())
+            if not url:
                 if Path(source).stat().st_size > MAX_IMAGE_BYTES:
                     raise ImageTransportError("validate", "invalid_image_size")
                 data = Path(source).read_bytes()
-            progress["stage"] = "validate"
             try:
                 image_type, width, height = await asyncio.to_thread(validate_image, data)
             except ImageTransportError as exc:
                 exc.image_bytes, exc.content_type = len(data), content_type
                 raise
-            progress["stage"] = "cache"
             destination = self._images / f"{digest}{IMAGE_SUFFIXES[image_type]}"
+            image = ImageArtifact(destination, image_type, width, height, len(data), url)
+            self.diagnostics.record("image_validated", mode=mode, stage="validate", content_type=content_type,
+                                    outcome="success", **image.metadata, duration_ms=_elapsed_ms(progress["started"]))
+            progress.update(stage="cache", started=time.monotonic())
             temporary = destination.with_suffix(".part")
             try:
                 temporary.write_bytes(data)
@@ -272,10 +318,9 @@ class BAStatsPlugin(Star):
             for previous in self._image_files():
                 if previous.stem == digest and previous != destination:
                     previous.unlink(missing_ok=True)
-            image = ImageArtifact(destination, image_type, width, height, len(data), url)
-            self.diagnostics.record("image_validated", mode=mode, stage="validate", content_type=content_type,
-                                    **image.metadata)
             self._prune_images()
+            self.diagnostics.record("image_cache", mode=mode, stage="cache", outcome="success", **image.metadata,
+                                    duration_ms=_elapsed_ms(progress["started"]))
             return image
 
     async def _send_image(self, event, image):
@@ -351,10 +396,11 @@ class BAStatsPlugin(Star):
         # Instructions must remain copyable, and At components must stay interactive.
         return event.chain_result(parts).use_t2i(False)
 
-    def _log_image_failure(self, exc, mode, stage, image=None):
+    def _log_image_failure(self, exc, mode, stage, image=None, duration_ms=None, *, cache_invalid=False):
         details = image_error_metadata(exc, mode, stage)
         metadata = image.metadata if image is not None else {}
         details.update(metadata)
+        details.update(outcome="error", duration_ms=duration_ms)
         self.logger.error(
             "断箭战报图片失败 mode=%s stage=%s error=%s retcode=%s reason=%s message=%s http_status=%s type=%s bytes=%s",
             details.get("mode", "unknown"), details.get("stage", stage), details.get("error", "unknown"),
@@ -362,7 +408,7 @@ class BAStatsPlugin(Star):
             details.get("status_code", "unknown"), details.get("image_type", "unknown"), details.get("image_bytes", "unknown"))
         if stage == "send":
             self.diagnostics.record("image_send_error", **details)
-        elif stage == "cache":
+        elif cache_invalid:
             self.diagnostics.record("image_cache_invalid", **details)
         else:
             self.diagnostics.record("image_render_error", **details)
@@ -371,14 +417,16 @@ class BAStatsPlugin(Star):
     async def ba(self, event: AstrMessageEvent):
         if self._closed:
             return
-        event.stop_event()
-        config = self.context.get_config(event.unified_msg_origin) or {}
-        prefixes = config.get("wake_prefix", ["/"])
         started = time.monotonic()
+        action, outcome = "unknown", "success"
         try:
+            event.stop_event()
+            config = self.context.get_config(event.unified_msg_origin) or {}
+            prefixes = config.get("wake_prefix", ["/"])
             text, mentions = extract_arguments(event, prefixes)
             request = parse_command(text, mentions, self.settings.default_limit,
                                     self.settings.max_limit, self.settings.chinese_aliases)
+            action = request.action
             self.diagnostics.record("command_start", action=request.action)
             caller = Caller(str(event.get_platform_id()), event.unified_msg_origin,
                             str(event.get_sender_id()))
@@ -388,6 +436,7 @@ class BAStatsPlugin(Star):
             if request.action in {"status", "cache_clear"}:
                 self.service.pending.begin(caller.scope)
                 if not event.is_admin():
+                    outcome = "rejected"
                     yield event.plain_result("此命令仅供 AstrBot 管理员使用。")
                     return
                 if request.action == "status":
@@ -400,12 +449,24 @@ class BAStatsPlugin(Star):
                     yield event.plain_result("已清理 API 缓存与图片缓存；账号绑定及今日已用额度不受影响。")
                 return
             with self.client.request_scope(quota_actor(event)):
-                response = await self._run(self.service.execute(request, caller))
+                query_started = time.monotonic()
+                try:
+                    response = await self._run(self.service.execute(request, caller))
+                except (Exception, asyncio.CancelledError) as exc:
+                    self.diagnostics.record("query_complete", action=action, stage="query",
+                                            outcome="cancelled" if isinstance(exc, asyncio.CancelledError) else "error",
+                                            error=type(exc).__name__, duration_ms=_elapsed_ms(query_started))
+                    raise
             self.diagnostics.record("query_complete", action=request.action,
+                                    stage="query", outcome="success",
                                     kind=response.view.get("kind") if response.view else "text",
-                                    duration_ms=round((time.monotonic() - started) * 1000))
+                                    duration_ms=_elapsed_ms(query_started))
             if response.text:
-                yield self._response_result(event, response, config)
+                queued_at = time.monotonic()
+                result = self._response_result(event, response, config)
+                self.diagnostics.record("text_report", stage="send", outcome="queued", kind="text",
+                                        duration_ms=_elapsed_ms(queued_at))
+                yield result
             if response.view is not None:
                 send_images = self.settings.image_enabled
                 for view in self.renderer.views(response.view):
@@ -415,43 +476,61 @@ class BAStatsPlugin(Star):
                         try:
                             image = await self._run(self._image(view, event.unified_msg_origin), timed=False)
                         except Exception as exc:
-                            self._log_image_failure(exc, self.settings.image_send_mode, "generate")
+                            if not isinstance(exc, ImageTransportError):
+                                self._log_image_failure(exc, self.settings.image_send_mode, "generate",
+                                                        duration_ms=_elapsed_ms(stage_started))
                         else:
-                            self.diagnostics.record("image_render_complete", kind=view.get("kind"), mode=self.settings.image_send_mode,
-                                                    **image.metadata,
-                                                    duration_ms=round((time.monotonic() - stage_started) * 1000))
                             stage_started = time.monotonic()
                             self.diagnostics.record("image_send_start", mode=self.settings.image_send_mode, stage="send", **image.metadata)
                             try:
                                 # Await the transport here: errors from yielded results
                                 # are otherwise swallowed later by AstrBot's pipeline.
                                 await self._run(self._send_image(event, image))
+                            except asyncio.CancelledError:
+                                self.diagnostics.record("image_send_error", mode=self.settings.image_send_mode,
+                                                        stage="send", outcome="cancelled", **image.metadata,
+                                                        duration_ms=_elapsed_ms(stage_started))
+                                raise
                             except Exception as exc:
-                                self._log_image_failure(exc, self.settings.image_send_mode, "send", image)
+                                self._log_image_failure(exc, self.settings.image_send_mode, "send", image,
+                                                        duration_ms=_elapsed_ms(stage_started))
                                 send_uncertain = True
                             else:
                                 self.diagnostics.record("image_send_complete", mode=self.settings.image_send_mode, stage="send", **image.metadata,
-                                                        duration_ms=round((time.monotonic() - stage_started) * 1000))
+                                                        outcome="success",
+                                                        duration_ms=_elapsed_ms(stage_started))
                                 continue
                         send_images = False
+                    queued_at = time.monotonic()
                     text = self.renderer.text(view)
-                    self.diagnostics.record("text_report", kind=view.get("kind"), page=view.get("page", 1))
                     if send_uncertain:
                         text = "图片发送未获成功确认，以下为文字战报：\n" + text
                     # Prevent the host's global T2I setting from turning fallback
                     # text into another image sent through the same failing path.
-                    yield event.plain_result(text).use_t2i(False)
+                    result = event.plain_result(text).use_t2i(False)
+                    self.diagnostics.record("text_report", stage="send", outcome="queued", kind=view.get("kind"),
+                                            page=view.get("page", 1), duration_ms=_elapsed_ms(queued_at))
+                    yield result
         except (ClientError, ValueError) as exc:
+            outcome = "error"
             self.diagnostics.record("command_error", error=type(exc).__name__, status=getattr(exc, "code", "invalid_input"))
             yield event.plain_result(str(exc))
         except asyncio.TimeoutError:
+            outcome = "error"
             self.diagnostics.record("command_error", error="timeout")
             yield event.plain_result("查询等待超时，请稍后重试。")
         except Exception as exc:
+            outcome = "error"
             self.diagnostics.record("command_error", error=type(exc).__name__)
             # Neither response bodies nor credential-bearing URLs enter logs.
             self.logger.error("断箭战报请求失败（%s）。", type(exc).__name__)
             yield event.plain_result("本次查询未完成，请稍后重试；如持续出现，请管理员使用 ba status 检查插件状态。")
+        except (asyncio.CancelledError, GeneratorExit):
+            outcome = "cancelled"
+            raise
+        finally:
+            self.diagnostics.record("command_complete", action=action, stage="complete", outcome=outcome,
+                                    duration_ms=_elapsed_ms(started))
 
     async def terminate(self):
         self._closed = True

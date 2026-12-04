@@ -66,6 +66,15 @@ def test_default_disabled_switch_and_permanent_close(tmp_path):
     assert unpack(log.export_zip())[1] == closed
 
 
+def test_plugin_version_is_exported_as_bounded_metadata_without_arbitrary_text(tmp_path):
+    log = DiagnosticLog(tmp_path, enabled=True)
+    assert log.record("plugin_start", version="0.1.10")
+    assert log.record("plugin_start", version="PRIVATE_VERSION_TOKEN")
+    records = unpack(log.export_zip())[1]
+    assert records[0]["version"] == "0.1.10"
+    assert "version" not in records[1]
+
+
 def test_strict_allowlist_discards_secrets_even_inside_allowed_fields(tmp_path):
     log = DiagnosticLog(tmp_path, enabled=True)
     secret = "SYNTHETIC-secret-token-not-for-diagnostics"
