@@ -143,7 +143,7 @@ def app_modules(monkeypatch, tmp_path):
             return {"wake_prefix": self.prefixes}
 
         def register_web_api(self, route, view_handler, methods, desc):
-            # AstrBot v4.29.4 core/star/context.py:774: same route/method
+            # AstrBot v4.30.3 core/star/context.py: same route/method
             # replaces its handler; registered_web_apis is the live list.
             for index, api in enumerate(self.registered_web_apis):
                 if api[0] == route and api[2] == methods:
@@ -151,7 +151,7 @@ def app_modules(monkeypatch, tmp_path):
                     return
             self.registered_web_apis.append((route, view_handler, methods, desc))
 
-    # Signatures/envelopes follow v4.29.4 astrbot/api/web.py:343-439.
+    # Signatures/envelopes follow v4.30.3 astrbot/api/web.py.
     # The test environment has no AstrBot/FastAPI/Starlette installation.
     def json_response(data=None, *, status_code=200, headers=None):
         return SimpleNamespace(data={} if data is None else data, status_code=status_code,
@@ -716,7 +716,7 @@ async def test_report_delivery_failure_switches_remaining_pages_to_plain_text(ap
 
 
 async def test_cancelled_image_send_is_not_converted_to_fallback(app, monkeypatch):
-    plugin = await app.make(images=True)
+    plugin = await app.make(images=True, config={"diagnostics": {"enabled": True}})
     monkeypatch.setattr(plugin.service, "execute", AsyncMock(return_value=SimpleNamespace(text="", view={}, instructions=())))
     monkeypatch.setattr(plugin.renderer, "views", lambda view: [view])
     monkeypatch.setattr(plugin, "_image", AsyncMock(return_value=artifact(app, "synthetic.jpg")))
@@ -725,6 +725,10 @@ async def test_cancelled_image_send_is_not_converted_to_fallback(app, monkeypatc
     with pytest.raises(asyncio.CancelledError):
         await collect(plugin, event)
     event.send.assert_awaited_once()
+    records = diagnostic_records(plugin)
+    assert any(record["event"] == "image_send_error" and record["outcome"] == "cancelled"
+               and record["stage"] == "send" and record["duration_ms"] >= 0 for record in records)
+    assert records[-1]["event"] == "command_complete" and records[-1]["outcome"] == "cancelled"
 
 
 @pytest.mark.parametrize(("kind", "width"), [("overview", 640), ("recent", 800), ("match", 900), (None, 640)])
@@ -1124,3 +1128,111 @@ async def test_settings_conflict_and_business_changes_report_manual_reload(app, 
     assert plugin.settings.default_limit == 5 and not plugin._closed
     response = await plugin._settings_config()
     assert response.status_code == 409
+
+
+def diagnostic_records(plugin):
+    with ZipFile(BytesIO(plugin.diagnostics.export_zip())) as archive:
+        return [json.loads(line) for name in archive.namelist()
+                for line in archive.read(name).splitlines()]
+
+
+async def test_image_cancellation_records_current_download_stage(app, monkeypatch):
+    plugin = await app.make(config={"diagnostics": {"enabled": True}})
+
+    async def prepare(view, umo, mode, progress):
+        progress["stage"] = "download"
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(plugin, "_prepare_image", prepare)
+    with pytest.raises(asyncio.CancelledError):
+        await plugin._image({}, "synthetic-umo")
+    record = diagnostic_records(plugin)[-1]
+    assert record["event"] == "image_render_error" and record["stage"] == "download"
+    assert record["outcome"] == "cancelled" and record["duration_ms"] >= 0
+
+
+@pytest.mark.parametrize("outcome", ["success", "error", "cancelled"])
+async def test_command_completion_records_execution_result_separately_from_text_delivery(app, monkeypatch, outcome):
+    plugin = await app.make(config={"diagnostics": {"enabled": True}})
+    execute = AsyncMock(return_value=SimpleNamespace(text="ok", view=None, instructions=()))
+    if outcome == "error":
+        execute.side_effect = ValueError("SYNTHETIC_PRIVATE_INPUT")
+    elif outcome == "cancelled":
+        execute.side_effect = asyncio.CancelledError()
+    monkeypatch.setattr(plugin.service, "execute", execute)
+    event = Event([Plain("/ba help")])
+    if outcome == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await collect(plugin, event)
+    else:
+        await collect(plugin, event)
+    records = diagnostic_records(plugin)
+    complete = [record for record in records if record["event"] == "command_complete"]
+    assert len(complete) == 1
+    assert complete[0]["outcome"] == outcome and complete[0]["stage"] == "complete"
+    assert complete[0]["duration_ms"] >= 0
+    query, = [record for record in records if record["event"] == "query_complete"]
+    assert query["stage"] == "query" and query["outcome"] == outcome and query["duration_ms"] >= 0
+    if outcome == "success":
+        assert any(record["event"] == "text_report" and record["outcome"] == "queued" for record in records)
+    assert "SYNTHETIC_PRIVATE_INPUT" not in json.dumps(records)
+
+
+async def test_settings_diagnostics_distinguish_load_save_conflict_and_read_failure(app, monkeypatch):
+    plugin = await app.make(config={"diagnostics": {"enabled": True}})
+    before = (await plugin._settings_config()).data
+    monkeypatch.setattr(app.web.request, "method", "POST")
+    app.web.request.json.return_value = {"revision": before["revision"], "changes": {"query.default_limit": 6}}
+    assert (await plugin._settings_config()).status_code == 200
+    assert (await plugin._settings_config()).status_code == 409
+    monkeypatch.setattr(app.web.request, "method", "GET")
+    plugin.web_settings.config.config_path.write_text("SYNTHETIC_PRIVATE_CONFIG", encoding="utf-8")
+    assert (await plugin._settings_config()).status_code == 503
+    records = [record for record in diagnostic_records(plugin) if record["event"] == "settings"]
+    assert [(record["stage"], record["outcome"], record["status_code"]) for record in records] == [
+        ("load", "success", 200), ("save", "success", 200), ("save", "rejected", 409), ("load", "error", 503)]
+    assert all(record["duration_ms"] >= 0 for record in records)
+    assert records[1]["reload_required"] and records[1]["count"] == 1
+    assert "SYNTHETIC_PRIVATE_CONFIG" not in json.dumps(records)
+
+
+@pytest.mark.parametrize("outcome", ["success", "error", "cancelled"])
+async def test_export_diagnostics_record_archive_result_without_private_errors(app, monkeypatch, outcome):
+    plugin = await app.make(config={"diagnostics": {"enabled": True}})
+    if outcome != "success":
+        def fail():
+            if outcome == "cancelled":
+                raise asyncio.CancelledError()
+            raise OSError("SYNTHETIC_PRIVATE_PATH")
+        with monkeypatch.context() as patch:
+            patch.setattr(plugin.diagnostics, "export_zip", fail)
+            if outcome == "cancelled":
+                with pytest.raises(asyncio.CancelledError):
+                    await plugin._download_diagnostics()
+            else:
+                assert (await plugin._download_diagnostics()).status_code == 500
+    else:
+        assert (await plugin._download_diagnostics()).status_code == 200
+    records = [record for record in diagnostic_records(plugin) if record["event"] == "export"]
+    assert len(records) == 2 and records[0]["phase"] == "start"
+    assert records[1]["outcome"] == outcome and records[1]["duration_ms"] >= 0
+    assert "SYNTHETIC_PRIVATE_PATH" not in json.dumps(records)
+
+
+async def test_image_diagnostics_distinguish_download_and_validation_from_cache_hit(app, monkeypatch):
+    plugin = await app.make(config={"diagnostics": {"enabled": True}})
+    source = "https://render.invalid/report.jpg?signature=SYNTHETIC_PRIVATE_URL"
+    monkeypatch.setattr(plugin, "html_render", AsyncMock(return_value=source))
+    monkeypatch.setattr(app.main, "download_image", AsyncMock(return_value=(image_bytes(), "image/jpeg")))
+    monkeypatch.setattr(plugin.renderer, "template", lambda view: "synthetic report")
+
+    first = await plugin._image({}, "SYNTHETIC_PRIVATE_UMO")
+    cached = await plugin._image({}, "SYNTHETIC_PRIVATE_UMO")
+    assert first.path == cached.path
+    records = [record for record in diagnostic_records(plugin) if record["event"].startswith("image_")]
+    assert [(record["stage"], record["outcome"]) for record in records] == [
+        ("cache", "miss"), ("generate", "success"), ("download", "success"),
+        ("validate", "success"), ("cache", "success"), ("cache", "hit"),
+    ]
+    assert all(record["duration_ms"] >= 0 for record in records)
+    assert "SYNTHETIC_PRIVATE" not in json.dumps(records)

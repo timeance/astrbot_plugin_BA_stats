@@ -18,7 +18,7 @@ import zipfile
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.1.2"
+VERSION = yaml.safe_load((ROOT / "metadata.yaml").read_text(encoding="utf-8"))["version"]
 CHINESE = re.compile(r"[\u3400-\u9fff]")
 
 
@@ -29,6 +29,8 @@ def digest(data):
 def repository_files():
     root_names = {"README.md", "CHANGELOG.md", "LICENSE", "metadata.yaml", "_conf_schema.json",
                   "requirements.txt", "requirements-dev.txt", "pytest.ini", ".gitignore", ".gitattributes", "logo.png"}
+    source_dirs = {"templates", "views", "assets", "docs", "tests", "tools", ".github", ".astrbot-plugin"}
+    source_extensions = {".py", ".html", ".js", ".cjs", ".css", ".md", ".json", ".png", ".svg", ".txt", ".yml", ".yaml"}
     files = []
     for p in ROOT.rglob("*"):
         if not p.is_file():
@@ -38,7 +40,7 @@ def repository_files():
             continue
         if len(rel.parts) == 1 and (p.suffix == ".py" or p.name in root_names):
             files.append(p)
-        elif rel.parts[0] in {"templates", "views", "assets", "docs", "tests", "tools", ".github", ".astrbot-plugin"} and p.suffix in {".py", ".html", ".js", ".css", ".md", ".json", ".png", ".txt", ".yml", ".yaml"}:
+        elif rel.parts[0] in source_dirs and p.suffix in source_extensions:
             files.append(p)
     return sorted(files)
 
@@ -141,7 +143,7 @@ def text_catalog(files):
 
 PROMPT = """# 交给 Gemini 的文案优化任务
 
-你将润色 AstrBot 插件「断箭战报」v0.1.2 的中文提示、配置说明、图片战报文字、README 和 CHANGELOG。只提出文案修改，不执行代码、不调用服务、不改变功能或统计逻辑。
+你将润色 AstrBot 插件「断箭战报」v@VERSION@ 的中文提示、配置说明、图片战报文字、README 和 CHANGELOG。只提出文案修改，不执行代码、不调用服务、不改变功能或统计逻辑。
 
 ## 先读这些材料
 1. `事实与约束.md`：哪些能力已实现、哪些尚未验证。
@@ -176,7 +178,7 @@ PROMPT = """# 交给 Gemini 的文案优化任务
 4. `需确认事项.md`：仅列会改变含义、与代码不一致或无法确认的事项；不要自作假设。
 
 请按文件分组核对整份清单。可保持已清晰的文案；对多条原文相同但触发条件不同的提示，不盲目合并。先给可回填的完整结果，再简述少量关键取舍。最终建议由用户审阅并交回开发者，不自动覆盖源文件。
-"""
+""".replace("@VERSION@", VERSION)
 
 FACTS = """# 事实与约束
 
@@ -209,11 +211,13 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     files = repository_files()
     entries = {p.relative_to(ROOT).as_posix(): p.read_bytes() for p in files}
+    assert "tests/test_settings_view.cjs" in entries
     install = {"astrbot_plugin_ba_stats/" + name: data for name, data in entries.items()
                if name.split("/")[0] not in {"tests", "tools", ".github"}
                and name not in {"requirements-dev.txt", "pytest.ini", ".gitignore", ".gitattributes"}}
     for required in ("main.py", "metadata.yaml", "_conf_schema.json", "README.md", "CHANGELOG.md", "logo.png", "LICENSE",
-                     "scoring.py", "assets/scoring-model.json", "assets/github-avatar.png",
+                     "diagnostics.py", "web_settings.py", "scoring.py", "assets/scoring-model.json", "assets/github-avatar.png",
+                     "assets/github-mark-black.svg", "assets/github-mark-white.svg",
                      "docs/THIRD_PARTY.md", "docs/BA_DRAGON_LICENSE.txt", "views/settings/index.html", "views/settings/settings.js", ".astrbot-plugin/i18n/zh-CN.json"):
         assert "astrbot_plugin_ba_stats/" + required in install
     for name in install:

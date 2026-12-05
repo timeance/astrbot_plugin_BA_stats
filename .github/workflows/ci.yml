@@ -51,5 +51,9 @@ jobs:
         run: python -m compileall -q .
       - name: Run offline tests
         run: python -m pytest -q
+      - name: Check settings script and draft recovery
+        run: |
+          node --check views/settings/settings.js
+          node tests/test_settings_view.cjs
       - name: Build and verify delivery archives
         run: python tools/build_delivery.py --output dist

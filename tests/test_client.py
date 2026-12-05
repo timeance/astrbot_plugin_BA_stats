@@ -31,6 +31,35 @@ def search_payload(id="001", name="Synthetic Player"):
     return {"players": [{"id": id, "name": name}]}
 
 
+@pytest.mark.parametrize("outcome", ["success", "error", "cancelled"])
+async def test_http_diagnostics_keep_attempt_result_and_elapsed_without_query_content(outcome):
+    async def handler(request):
+        if outcome == "cancelled":
+            raise asyncio.CancelledError()
+        if outcome == "error":
+            raise httpx.ConnectError("SYNTHETIC_PRIVATE_URL", request=request)
+        return httpx.Response(200, json=search_payload())
+
+    records = []
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        api = BatraceClient(config(), http_client=http)
+        api.diagnostics = lambda event, **fields: records.append({"event": event, **fields})
+        try:
+            if outcome == "cancelled":
+                with pytest.raises(asyncio.CancelledError):
+                    await api.search("SYNTHETIC_PRIVATE_QUERY")
+            elif outcome == "error":
+                with pytest.raises(UpstreamError):
+                    await api.search("SYNTHETIC_PRIVATE_QUERY")
+            else:
+                await api.search("SYNTHETIC_PRIVATE_QUERY")
+        finally:
+            await api.close()
+    assert records[-1]["outcome"] == outcome
+    assert records[-1]["attempt"] == 1 and records[-1]["duration_ms"] >= 0
+    assert "SYNTHETIC_PRIVATE" not in json.dumps(records)
+
+
 def match_payload(*, complete=True, ended=None):
     ended = time.time() - 1000 if ended is None else ended
     player = {"Id": "001", "Name": "Synthetic", "OldRating": 1000, "NewRating": 1010}

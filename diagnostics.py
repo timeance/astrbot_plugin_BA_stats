@@ -32,8 +32,9 @@ _EVENTS = frozenset({
     "lifecycle", "command", "query", "request", "cache", "render", "send", "fallback", "quota", "export",
     "plugin_start", "plugin_stop", "command_start", "command_complete", "command_error",
     "query_complete", "image_cache", "image_render_start", "image_render_complete", "image_render_error",
-    "image_send_start", "image_send_complete", "image_send_error", "image_validated", "image_cache_invalid", "text_report",
+    "image_send_start", "image_send_complete", "image_send_error", "image_download_complete", "image_validated", "image_cache_invalid", "text_report",
     "text_send_start", "text_send_complete", "text_send_error", "http_start", "http_response", "http_error",
+    "settings",
 })
 _ACTIONS = frozenset({"help", "stats", "recent", "last", "match", "search", "bind", "binding", "unbind", "select", "cancel", "status", "quota", "cache_clear", "unknown"})
 _ERROR_CODES = frozenset({"client_error", "not_configured", "authentication", "rate_limited", "timeout", "connection", "upstream", "no_data", "schema", "identity_mismatch", "queue_full", "closed", "daily_quota", "invalid_command", "invalid_input", "permission_denied", "render_error", "storage_error", "action_failed", "unknown"})
@@ -61,7 +62,7 @@ _MESSAGE_MARKERS = (
 )
 _ENUMS = {
     "mode": frozenset({"base64", "file", "url"}),
-    "stage": frozenset({"generate", "download", "validate", "cache", "send"}),
+    "stage": frozenset({"generate", "download", "validate", "cache", "send", "query", "complete", "load", "save", "export"}),
     "reason": frozenset({"generation_failed", "download_failed", "validation_failed", "cache_failed", "send_failed",
                          "timeout", "http_status", "invalid_content_type", "invalid_image_size", "invalid_image",
                          "unsupported_image", "url_unavailable", "local_path_unavailable", "unsupported_mode",
@@ -73,14 +74,14 @@ _ENUMS = {
     "action": _ACTIONS,
     "kind": frozenset({"text", "image", "overview", "recent", "match", "search", "binding", "help", "status", "quota", "error", "unknown"}),
     "operation": frozenset({"search", "player", "recent", "match", "render", "export", "initialize", "terminate"}),
-    "outcome": frozenset({"success", "error", "cancelled", "rejected", "hit", "miss", "stale"}),
+    "outcome": frozenset({"success", "error", "cancelled", "rejected", "queued", "hit", "miss", "stale"}),
     "error_code": _ERROR_CODES,
     "error": _ERROR_CODES | _ERROR_TYPES,
     "image_type": frozenset({"JPEG", "JPG", "PNG", "GIF", "WEBP", "UNKNOWN", "jpeg", "jpg", "png", "gif", "webp", "unknown", "未知"}),
     "scope": frozenset({"global", "user", "group"}),
 }
 _COUNTERS = frozenset({"count", "inflight", "requests", "cache_hits", "stale_hits", "bytes", "retry", "limit", "used", "remaining", "page", "image_bytes", "attempt", "rows", "width", "height"})
-_BOOLEANS = frozenset({"configured", "closed", "force", "cached", "stale"})
+_BOOLEANS = frozenset({"configured", "closed", "force", "cached", "stale", "reload_required"})
 
 
 def _safe_fields(fields: dict) -> dict:
@@ -127,6 +128,9 @@ def _safe_fields(fields: dict) -> dict:
     value = fields.get("duration_ms")
     if type(value) in (int, float) and 0 <= value <= 1_000_000_000 and math.isfinite(value):
         result["duration_ms"] = value
+    value = fields.get("version")
+    if type(value) is str and re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", value):
+        result["version"] = value
     return result
 
 
