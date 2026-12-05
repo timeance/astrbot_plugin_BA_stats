@@ -86,7 +86,7 @@ function render(value, draft = {}, saved = false) {
       || new Set(value.fields.map(field => field.path)).size !== value.fields.length
       || snapshot && (value.fields.length !== snapshot.fields.length
         || snapshot.fields.some(field => !value.fields.some(next => next.path === field.path)))) {
-    throw new Error("设置响应格式异常，草稿已保留，请重试。");
+    throw new Error("设置响应格式异常，草稿已保留，请重试。若刚升级插件，请先复制草稿，再刷新页面。");
   }
   validateDiagnostics(value.diagnostics);
   snapshot = value;

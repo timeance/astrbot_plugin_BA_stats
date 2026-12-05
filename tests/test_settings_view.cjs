@@ -83,6 +83,7 @@ test("malformed responses cannot replace the current revision or inputs", async 
   const input = api.inputs.get("query.default_limit");
   input.value = "8";
   const invalid = [
+    {...config("b"), fields: [{...config().fields[0], path: "query.max_limit"}]},
     {...config("b"), diagnostics: null},
     {...config("b"), pending_restart: null},
     {...config("b"), groups: {}},
@@ -95,6 +96,9 @@ test("malformed responses cannot replace the current revision or inputs", async 
     await api.load();
     assert.equal(api.inputs.get("query.default_limit"), input);
     assert.equal(api.state().snapshot.revision, "a".repeat(64));
+    if (response === invalid[0]) {
+      assert.match(byId("save-status").textContent, /草稿已保留.*刚升级插件.*复制草稿.*刷新页面/);
+    }
   }
   bridge.apiPost = async () => ({...config("b"), message: {toString: null}});
   await byId("settings-form").fire("submit");
