@@ -28,7 +28,7 @@ from .storage import Storage
 from .web_settings import SettingsError, WebSettings
 
 
-PLUGIN_VERSION = "0.1.10"
+PLUGIN_VERSION = "0.1.11"
 
 
 def _elapsed_ms(started):
@@ -325,7 +325,7 @@ class BAStatsPlugin(Star):
 
     async def _send_image(self, event, image):
         mode = self.settings.image_send_mode
-        if mode == "base64":
+        if mode == "base64" or event.get_platform_name() in {"lark", "qq_official"}:
             await event.send(event.image_result(str(image.path)))
             return
         if mode not in {"file", "url"}:

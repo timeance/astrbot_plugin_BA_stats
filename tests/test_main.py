@@ -407,7 +407,7 @@ async def test_failed_send_uses_error_and_text_without_retrying_or_switching_mod
 
 
 @pytest.mark.parametrize("mode", ["file", "url"])
-async def test_native_modes_reject_non_onebot_platform_with_text_fallback(app, monkeypatch, caplog, mode):
+async def test_native_modes_reject_unsupported_platform_with_text_fallback(app, monkeypatch, caplog, mode):
     plugin = await app.make(config={"output": {"image_enabled": True, "image_send_mode": mode}})
     monkeypatch.setattr(plugin, "_image", AsyncMock(return_value=artifact(app, "report.jpg", url="https://render.invalid/image")))
     monkeypatch.setattr(plugin.service, "execute", AsyncMock(return_value=SimpleNamespace(text="", view={"kind": "overview"}, instructions=())))
@@ -418,6 +418,29 @@ async def test_native_modes_reject_non_onebot_platform_with_text_fallback(app, m
     assert len(replies) == 1 and not event.sent
     event.bot.call_action.assert_not_awaited()
     assert "onebot_required" in caplog.text and caplog.records[-1].levelno == logging.ERROR
+
+
+@pytest.mark.parametrize("platform,user,group", [
+    ("lark", "ou_user", "oc_group"),
+    ("qq_official", "B" * 32, "A" * 32),
+])
+@pytest.mark.parametrize("mode", ["base64", "file", "url"])
+@pytest.mark.parametrize("private", [False, True])
+async def test_supported_platforms_use_framework_images_and_opaque_mentions(app, platform, user, group, mode, private):
+    plugin = await app.make(config={"output": {"image_send_mode": mode}})
+    event = Event([At("999"), Plain(" /ba stats "), At(user)], user=user,
+                  group="" if private else group, platform=platform)
+    event.get_platform_name = lambda: platform
+    event.bot = SimpleNamespace(call_action=AsyncMock())
+    arguments, mentions = app.main.extract_arguments(event, ["/"])
+    parsed = app.main.parse_command(arguments, mentions)
+    assert parsed.target.value == user
+    actor = app.main.quota_actor(event)
+    assert actor.user == user and actor.group == ("" if private else group)
+    image = artifact(app, "platform-image.jpg")
+    await plugin._send_image(event, image)
+    assert event.sent == [event.image_result(str(image.path))]
+    event.bot.call_action.assert_not_awaited()
 
 
 @pytest.mark.parametrize("mode", ["base64", "file", "url"])

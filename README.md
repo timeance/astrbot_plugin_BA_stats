@@ -22,6 +22,8 @@ AstrBot 原生《断箭》（Broken Arrow）战绩查询插件。以简洁排版
 
 ## 快速开始
 
+支持 OneBot v11（`aiocqhttp`）、飞书（`lark`）和 QQ 官方机器人（`qq_official`）。先在 AstrBot 连接平台，群聊中 @ 机器人后发送命令。账号绑定、查询确认与额度均按平台实例和真实发言者隔离，跨平台使用时需分别绑定。
+
 1. **安装插件**：在 AstrBot 的插件页面通过仓库链接在线安装：`https://github.com/timeance/astrbot_plugin_BA_stats`。
 2. **开启查询**：进入插件详情 → 可视化视图 → 设置中心，在「常用设置」中开启「启用在线查询」（默认关闭）；API 地址通常保持默认即可。常用设置也可在 AstrBot 原生插件配置中调整。
 3. **保存重载** 自定义设置中心保存后，诊断开关即时生效，其余设置需在 AstrBot 插件页手动重载。原生插件设置保存时自动重载。
@@ -91,7 +93,7 @@ ba stats @群友
 - **维护与缓存**：请求间隔、并发、超时、重试及缓存容量/旧缓存回退时间，设置中心中默认折叠。
 - **诊断日志**：诊断开关、日志状态和 ZIP 下载集中显示，内容默认折叠；总容量上限 30 MB，旧日志自动轮换。
 
-图片发送方式（`output.image_send_mode`）可选「Base64（默认）」「本地文件（NapCat 直读）」「图片链接（NapCat 下载）」。Windows 同机部署可选本地文件，NapCat 必须能访问 AstrBot 的图片路径；图片链接需要渲染器提供 NapCat 可访问的 HTTP(S) 链接，返回本地文件时不可用。图片生成或发送失败会在控制台记录 `ERROR` 并回复原文字战报，不自动切换 Base64 或重试其他发送方式。
+图片发送方式（`output.image_send_mode`）可选「Base64（默认）」「本地文件（NapCat 直读）」「图片链接（NapCat 下载）」。OneBot 平台按所选模式发送，Windows 同机部署可选本地文件，NapCat 必须能访问 AstrBot 的图片路径。图片链接模式需要 NapCat 可访问的 HTTP(S) 地址。飞书和 QQ 官方机器人统一使用 AstrBot 图片组件上传已生成的本地战报，已有 NapCat 设置可保留。图片生成或发送抛出错误时记录 `ERROR` 并回复同一份文字战报。
 
 排查问题时，在设置中心展开「诊断日志」，开启并保存后复现问题，再点击「下载诊断日志（ZIP）」。下载由宿主登录鉴权。诊断包记录设置读写、日志导出、HTTP 请求，以及战报生成、下载、校验、缓存和发送的结果与耗时。文字战报记录为已交宿主发送。
 
@@ -104,7 +106,7 @@ ba stats @群友
 
 ## 开发与许可
 
-- 运行要求：AstrBot **4.29.4 及以上**，QQ（OneBot v11）；详细测试与验证记录见 [验证记录](docs/VALIDATION.md)。
+- 运行要求为 AstrBot **4.29.4 及以上**。支持 OneBot v11、飞书与 QQ 官方机器人。详细测试与验证记录见 [验证记录](docs/VALIDATION.md)。
 - 开源协议：项目采用 **Apache-2.0**；`scoring.py` 的 ba-dragon 移植部分及 `assets/scoring-model.json` 保留上游 **MIT** 许可，完整文本见 [ba-dragon 许可](docs/BA_DRAGON_LICENSE.txt)。
 - 致谢与参考：[BATrace](https://dash.batrace.top/)（战绩数据源）、[AlexanderHYu/ba-dragon](https://github.com/AlexanderHYu/ba-dragon)（评分模型及接口参考）、[benx1n/wows-stats-bot](https://github.com/benx1n/wows-stats-bot)、[timeance/astrbot_plugin_openai_native](https://github.com/timeance/astrbot_plugin_openai_native)、AstrBot（详见 [第三方说明](docs/THIRD_PARTY.md)）。
 
